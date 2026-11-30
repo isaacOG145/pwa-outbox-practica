@@ -14,39 +14,52 @@ if ('serviceWorker' in navigator) {
 function procesarEnvioReporte(datosFormulario) {
   const endpoint = 'https://jsonplaceholder.typicode.com/posts';
 
-  return fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(datosFormulario)
-  })
-    .then((respuesta) => {
-      if (!respuesta.ok) throw new Error('Error HTTP del servidor');
-      return respuesta.json();
+  // Crear el registro local con un estado explícito. Ningún envío offline
+  // debe terminar marcado como 'sincronizado'.
+  const guardarComo = (estado) => guardarRegistro({
+    ...datosFormulario,
+    estado: estado,
+    fechaCreacion: Date.now()
+  });
+
+  let operacion;
+
+  if (!navigator.onLine) {
+    // Sin conexión confirmada: ni intentar el fetch. El Service Worker podría
+    // responder con una respuesta sintética (ok=true) y ensuciar el estado.
+    console.warn('[Outbox] Sin conexión. Encolando transacción localmente...');
+    operacion = guardarComo('pendiente');
+  } else {
+    operacion = fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(datosFormulario)
     })
-    .then(() => {
-      // Envío exitoso en vivo: registrar en bitácora local como sincronizado
-      return guardarRegistro({
-        ...datosFormulario,
-        estado: 'sincronizado',
-        fechaCreacion: Date.now()
+      .then((respuesta) => {
+        if (!respuesta.ok) throw new Error('Error HTTP del servidor');
+        return respuesta.json();
+      })
+      .then(() => {
+        // Envío exitoso en vivo: registrar en bitácora local como sincronizado
+        return guardarComo('sincronizado');
+      })
+      .catch(() => {
+        console.warn('[Outbox] Falla de red. Encolando transacción localmente...');
+        // Falla de red: guardar en IndexedDB como pendiente para reenvío posterior
+        return guardarComo('pendiente');
       });
-    })
-    .catch(() => {
-      console.warn('[Outbox] Sin conexión. Encolando transacción localmente...');
-      // Falla de red: guardar en IndexedDB como pendiente para reenvío posterior
-      return guardarRegistro({
-        ...datosFormulario,
-        estado: 'pendiente',
-        fechaCreacion: Date.now()
-      });
-    })
-    .then(() => {
-      // Actualizar la lista visual en ambos escenarios
-      return renderizarColaOutbox();
-    });
+  }
+
+  // Actualizar la lista visual en ambos escenarios
+  return operacion.then(() => renderizarColaOutbox());
 }
 
 function sincronizarPendientes() {
+  if (!navigator.onLine) {
+    console.warn('[Outbox] Sin conexión. La sincronización se pospone.');
+    return Promise.resolve();
+  }
+
   console.log('[Outbox] Conexión detectada. Buscando registros pendientes...');
 
   return obtenerTodosLosRegistros()

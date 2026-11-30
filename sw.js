@@ -1,5 +1,5 @@
-const CACHE_STATIC_NAME = 'static-v2';
-const CACHE_DYNAMIC_NAME = 'dynamic-v2';
+const CACHE_STATIC_NAME = 'static-v3';
+const CACHE_DYNAMIC_NAME = 'dynamic-v3';
 const DYNAMIC_LIMIT = 5; // Límite máximo de elementos en caché dinámica
 const TTL_MAX_SECONDS = 30; // Tiempo de vida máximo de 30 segundos para pruebas
 
@@ -9,7 +9,7 @@ const STATIC_FILES = [
   './styles.css',
   './app.js',
   './db-helper.js',
-  //'./manifest.json'
+  './manifest.json'
 ];
 
 //Funciones auxiliares
@@ -167,6 +167,12 @@ self.addEventListener('activate', (event) => {
 
 
 self.addEventListener('fetch', (event) => {
+  // Los envíos (POST) no se interceptan: deben ir a la red y fallar
+  // naturalmente cuando no hay conexión para que la app los encole.
+  if (event.request.method !== 'GET') {
+    return;
+  }
+
   const url = new URL(event.request.url);
 
   // Rutas estáticas locales
