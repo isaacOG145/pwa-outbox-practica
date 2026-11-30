@@ -9,6 +9,13 @@ if ('serviceWorker' in navigator) {
         console.error('[App] Error al registrar el Service Worker:', error);
       });
   });
+
+  navigator.serviceWorker.addEventListener('message', (event) => {
+    if (event.data && event.data.tipo === 'OUTBOX_SINCRONIZADO') {
+      console.log('[UI] Confirmación recibida del Service Worker. Actualizando bandeja...');
+      renderizarColaOutbox();
+    }
+  });
 }
 
 function procesarEnvioReporte(datosFormulario) {
@@ -22,13 +29,31 @@ function procesarEnvioReporte(datosFormulario) {
     fechaCreacion: Date.now()
   });
 
+  // Ruta común para TODO envío que no pudo completarse: persistir como
+  // 'pendiente' y pedirle al SW que programe la etiqueta de Background Sync.
+  const encolarYRegistrarSync = () => {
+    console.warn('[Outbox] Encolando en IndexedDB y registrando sync-reportes...');
+
+    return guardarComo('pendiente')
+      .then(() => {
+        // Detección de soporte para Background Sync API
+        if ('serviceWorker' in navigator && 'SyncManager' in window) {
+          return navigator.serviceWorker.ready
+            .then((registro) => {
+              console.log('[Outbox] Registrando etiqueta sync-reportes en el SW...');
+              return registro.sync.register('sync-reportes');
+            });
+        }
+      });
+  };
+
   let operacion;
 
   if (!navigator.onLine) {
     // Sin conexión confirmada: ni intentar el fetch. El Service Worker podría
     // responder con una respuesta sintética (ok=true) y ensuciar el estado.
     console.warn('[Outbox] Sin conexión. Encolando transacción localmente...');
-    operacion = guardarComo('pendiente');
+    operacion = encolarYRegistrarSync();
   } else {
     operacion = fetch(endpoint, {
       method: 'POST',
@@ -44,9 +69,8 @@ function procesarEnvioReporte(datosFormulario) {
         return guardarComo('sincronizado');
       })
       .catch(() => {
-        console.warn('[Outbox] Falla de red. Encolando transacción localmente...');
-        // Falla de red: guardar en IndexedDB como pendiente para reenvío posterior
-        return guardarComo('pendiente');
+        // Falla de red o HTTP: misma ruta que el modo offline (sync incluido)
+        return encolarYRegistrarSync();
       });
   }
 
@@ -54,7 +78,7 @@ function procesarEnvioReporte(datosFormulario) {
   return operacion.then(() => renderizarColaOutbox());
 }
 
-function sincronizarPendientes() {
+function sincronizarPendientesFallback() {
   if (!navigator.onLine) {
     console.warn('[Outbox] Sin conexión. La sincronización se pospone.');
     return Promise.resolve();
@@ -99,7 +123,12 @@ function sincronizarPendientes() {
 // Escuchar el regreso de la conectividad
 window.addEventListener('online', () => {
   actualizarIndicadorRed();
-  sincronizarPendientes();
+
+  // Degradación elegante: Solo sincronizar desde UI si el navegador NO soporta Background Sync (ej. Safari/iOS)
+  if (!('SyncManager' in window)) {
+    console.log('[Outbox] Navegador sin SyncManager. Ejecutando fallback por evento online...');
+    sincronizarPendientesFallback();
+  }
 });
 
 window.addEventListener('offline', actualizarIndicadorRed);
